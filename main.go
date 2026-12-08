@@ -257,6 +257,7 @@ func registryCommand(ctx context.Context, args *RegistryCmd) error {
 		registry.WithResolveTimeout(args.MirrorResolveTimeout),
 		registry.WithUserinfo(userinfo),
 		registry.WithOCIClient(ociClient),
+		registry.WithImageLister(ctrd),
 	}
 	reg, err := registry.NewRegistry(ctrd, router, registryOpts...)
 	if err != nil {

@@ -95,6 +95,46 @@ func TestProbeHandlers(t *testing.T) {
 	require.EqualT(t, http.StatusOK, rw.Result().StatusCode)
 }
 
+type staticImageLister []oci.Image
+
+func (l staticImageLister) ListImages(ctx context.Context) ([]oci.Image, error) {
+	return l, nil
+}
+
+func TestImagesHandler(t *testing.T) {
+	t.Parallel()
+
+	router := routing.NewMemoryRouter(map[string][]routing.Peer{}, routing.Peer{})
+
+	reg, err := NewRegistry(nil, router)
+	require.NoError(t, err)
+	rw := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost/images", nil)
+	reg.Handler(logr.Discard()).ServeHTTP(rw, req)
+	require.EqualT(t, http.StatusNotFound, rw.Result().StatusCode)
+
+	dgst := digest.Digest("sha256:c0669ef34cdc14332c0f1ab0c2c01acb91d96014b172f1a76f3a39e63d1f0bda")
+	imgs := staticImageLister{
+		{Reference: oci.Reference{Registry: "example.com", Repository: "foo/bar", Tag: "v1", Digest: dgst}},
+		{Reference: oci.Reference{Registry: "example.com", Repository: "foo/bar", Digest: dgst}},
+		{Reference: oci.Reference{Registry: "example.com", Repository: "skip", Tag: "latest", Digest: dgst}},
+	}
+	filters := []oci.Filter{oci.RegexFilter{Regex: regexp.MustCompile(`/skip:`)}}
+	reg, err = NewRegistry(nil, router, WithImageLister(imgs), WithRegistryFilters(filters))
+	require.NoError(t, err)
+	rw = httptest.NewRecorder()
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost/images", nil)
+	reg.Handler(logr.Discard()).ServeHTTP(rw, req)
+	resp := rw.Result()
+	require.EqualT(t, http.StatusOK, resp.StatusCode)
+	require.EqualT(t, httpx.ContentTypeJSON, resp.Header.Get(httpx.HeaderContentType))
+	b, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	expected := `[{"registry":"example.com","repository":"foo/bar","tag":"v1","digest":"` + dgst.String() + `"},` +
+		`{"registry":"example.com","repository":"foo/bar","digest":"` + dgst.String() + `"}]`
+	require.JSONEq(t, expected, string(b))
+}
+
 func TestBasicAuth(t *testing.T) {
 	t.Parallel()
 

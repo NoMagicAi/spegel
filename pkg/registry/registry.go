@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -35,6 +36,7 @@ const (
 
 type RegistryConfig struct {
 	OCIClient      *oci.Client
+	ImageLister    oci.ImageLister
 	Userinfo       *url.Userinfo
 	Filters        []oci.Filter
 	ResolveTimeout time.Duration
@@ -71,6 +73,14 @@ func WithOCIClient(ociClient *oci.Client) RegistryOption {
 	}
 }
 
+// WithImageLister serves the local image list on GET /images, so a peer such as a cache host can copy it.
+func WithImageLister(imageLister oci.ImageLister) RegistryOption {
+	return func(cfg *RegistryConfig) error {
+		cfg.ImageLister = imageLister
+		return nil
+	}
+}
+
 func WithUserinfo(userinfo *url.Userinfo) RegistryOption {
 	return func(cfg *RegistryConfig) error {
 		cfg.Userinfo = userinfo
@@ -87,6 +97,7 @@ type Registry struct {
 	hedger         *resilient.Hedger
 	provider       store.Provider
 	ociClient      *oci.Client
+	imageLister    oci.ImageLister
 	router         routing.Router
 	userinfo       *url.Userinfo
 	filters        []oci.Filter
@@ -123,6 +134,7 @@ func NewRegistry(provider store.Provider, router routing.Router, opts ...Registr
 		provider:       provider,
 		router:         router,
 		ociClient:      cfg.OCIClient,
+		imageLister:    cfg.ImageLister,
 		resolveRetries: cfg.ResolveRetries,
 		filters:        cfg.Filters,
 		resolveTimeout: cfg.ResolveTimeout,
@@ -140,6 +152,9 @@ func (r *Registry) Handler(log logr.Logger) *httpx.ServeMux {
 	m.HandleFunc("GET /livez", r.livenessHandler)
 	m.HandleFunc("GET /v2/", r.registryHandler)
 	m.HandleFunc("HEAD /v2/", r.registryHandler)
+	if r.imageLister != nil {
+		m.HandleFunc("GET /images", r.imagesHandler)
+	}
 	return m
 }
 
@@ -166,6 +181,51 @@ func (r *Registry) livenessHandler(rw httpx.ResponseWriter, req *http.Request) {
 	rw.SetAttrs(HandlerAttrKey, "livez")
 
 	rw.WriteHeader(http.StatusOK)
+}
+
+// ImageEntry is one local image in the GET /images response.
+type ImageEntry struct {
+	Registry   string `json:"registry"`
+	Repository string `json:"repository"`
+	Tag        string `json:"tag,omitempty"`
+	Digest     string `json:"digest"`
+}
+
+func (r *Registry) imagesHandler(rw httpx.ResponseWriter, req *http.Request) {
+	rw.SetAttrs(HandlerAttrKey, "images")
+
+	if r.userinfo != nil && !httpx.AuthenticateUserinfo(req.BasicAuth, *r.userinfo) {
+		rw.WriteError(http.StatusUnauthorized, errors.New("invalid credentials"))
+		return
+	}
+	imgs, err := r.imageLister.ListImages(req.Context())
+	if err != nil {
+		rw.WriteError(http.StatusInternalServerError, fmt.Errorf("could not list images: %w", err))
+		return
+	}
+	entries := []ImageEntry{}
+	for _, img := range imgs {
+		if oci.MatchesFilter(img.Reference, r.filters) {
+			continue
+		}
+		entries = append(entries, ImageEntry{
+			Registry:   img.Registry,
+			Repository: img.Repository,
+			Tag:        img.Tag,
+			Digest:     img.Digest.String(),
+		})
+	}
+	b, err := json.Marshal(entries)
+	if err != nil {
+		rw.WriteError(http.StatusInternalServerError, err)
+		return
+	}
+	rw.Header().Set(httpx.HeaderContentType, httpx.ContentTypeJSON)
+	_, err = rw.Write(b)
+	if err != nil {
+		rw.WriteError(http.StatusInternalServerError, err)
+		return
+	}
 }
 
 func (r *Registry) registryHandler(rw httpx.ResponseWriter, req *http.Request) {
