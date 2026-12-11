@@ -50,6 +50,12 @@ func TestWeb(t *testing.T) {
 	require.EqualT(t, httpx.ContentTypeJSON, resp.Header.Get(httpx.HeaderContentType))
 
 	rw, rec = httpx.NewRecorder()
+	w.peersHandler(rw, nil)
+	resp = rec.Result()
+	require.EqualT(t, http.StatusOK, resp.StatusCode)
+	require.EqualT(t, httpx.ContentTypeJSON, resp.Header.Get(httpx.HeaderContentType))
+
+	rw, rec = httpx.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 	w.statsHandler(rw, req)
 	resp = rec.Result()

@@ -88,6 +88,7 @@ func (w *Web) Handler(log logr.Logger) *httpx.ServeMux {
 	m.HandleFunc("GET /debug/web/", w.indexHandler)
 	m.HandleFunc("GET /debug/web/metadata", w.metaDataHandler)
 	m.HandleFunc("GET /debug/web/stats", w.statsHandler)
+	m.HandleFunc("GET /debug/web/peers", w.peersHandler)
 	m.HandleFunc("GET /debug/web/measure", w.measureHandler)
 	return m
 }
@@ -111,6 +112,26 @@ func (w *Web) metaDataHandler(rw httpx.ResponseWriter, req *http.Request) {
 		},
 	}
 	b, err := json.Marshal(&data)
+	if err != nil {
+		rw.WriteError(http.StatusInternalServerError, err)
+		return
+	}
+	rw.Header().Set(httpx.HeaderContentType, httpx.ContentTypeJSON)
+	_, err = rw.Write(b)
+	if err != nil {
+		rw.WriteError(http.StatusInternalServerError, err)
+		return
+	}
+}
+
+// peersHandler lists the routing-table peers as JSON, for scripts on this host.
+func (w *Web) peersHandler(rw httpx.ResponseWriter, req *http.Request) {
+	peers, err := w.router.ListPeers()
+	if err != nil {
+		rw.WriteError(http.StatusInternalServerError, err)
+		return
+	}
+	b, err := json.Marshal(peers)
 	if err != nil {
 		rw.WriteError(http.StatusInternalServerError, err)
 		return
